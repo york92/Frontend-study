@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>列表动画：重排与增删项</title>
+<style>
+:root{
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+  --bg:#f6f5f1;--card:#fff;--text:#1d1d1b;--muted:#6b6a64;--line:#e3e1d9;--accent:#c2410c;
+  view-transition-name:none;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#161614;--card:#211f1d;--text:#efede6;--muted:#9a978d;--line:#35332f;--accent:#fb923c;}}
+:root[data-theme="dark"]{--bg:#161614;--card:#211f1d;--text:#efede6;--muted:#9a978d;--line:#35332f;--accent:#fb923c;}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:22px;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 18px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:active{transform:scale(.97)}
+label{color:var(--muted);font-size:13px;display:flex;align-items:center;gap:8px}
+.beat{height:14px;border-radius:7px;background:var(--card);border:1px solid var(--line);position:relative;margin:4px 0 18px}
+.beat i{position:absolute;top:2px;left:0;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.beat small{position:absolute;right:8px;top:-1px;font-size:10px;color:var(--muted);line-height:14px}
+.cols{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+@media(max-width:900px){.cols{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.cols{grid-template-columns:1fr}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.panel h2{font-size:15px;margin:0}
+.panel p{font-size:12px;color:var(--muted);margin:2px 0 10px}
+.tag{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;position:relative;min-height:340px}
+li{height:38px;border-radius:8px;display:flex;align-items:center;padding:0 12px;color:#fff;font-weight:600;font-size:14px;will-change:transform;cursor:pointer;user-select:none}
+.note{margin-top:20px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:13px;color:var(--muted)}
+.note b{color:var(--text)}
+/* View Transitions：移动、进入、离开 */
+::view-transition-group(*){animation-duration:var(--vt-dur,700ms);animation-timing-function:cubic-bezier(.2,.8,.2,1)}
+::view-transition-old(*):only-child{animation:vt-out var(--vt-dur,700ms) cubic-bezier(.2,.8,.2,1) both}
+::view-transition-new(*):only-child{animation:vt-in var(--vt-dur,700ms) cubic-bezier(.2,.8,.2,1) both}
+@keyframes vt-in{from{opacity:0;transform:scale(.6)}}
+@keyframes vt-out{to{opacity:0;transform:scale(.6)}}
+</style>
+</head>
+<body>
+<main>
+<h1>列表动画：重排与增删项</h1>
+<p class="sub">四种驱动方式，同一份数据。点击任意条目也可以删除它。</p>
+
+<div class="bar">
+  <button class="primary" id="shuffle">随机重排</button>
+  <button id="add">＋ 添加</button>
+  <button id="remove">－ 删除</button>
+  <button id="block">综合变更 + 阻塞主线程 500ms</button>
+  <label>时长 <input type="range" id="dur" min="200" max="1500" step="50" value="700"> <span id="durv">700ms</span></label>
+</div>
+<div class="beat"><i id="dot"></i><small>主线程心跳（rAF 驱动，主线程卡住时会冻结）</small></div>
+
+<div class="cols">
+  <section class="panel"><h2><span class="tag" style="background:#e8590c"></span>rAF</h2>
+    <p>每帧手算 transform 与 opacity</p><ul id="raf"></ul></section>
+  <section class="panel"><h2><span class="tag" style="background:#2f9e44"></span>CSS Transition</h2>
+    <p>JS 设起点，transition 跑终点</p><ul id="css"></ul></section>
+  <section class="panel"><h2><span class="tag" style="background:#1971c2"></span>WAAPI</h2>
+    <p>el.animate() 声明关键帧</p><ul id="waapi"></ul></section>
+  <section class="panel"><h2><span class="tag" style="background:#7048e8"></span>View Transitions</h2>
+    <p id="vtnote">只改 DOM，其余交给浏览器</p><ul id="vt"></ul></section>
+</div>
+
+<div class="note">
+  <b>前三列要自己处理的事：</b>① <b>离开的元素</b>必须先脱离文档流（绝对定位在原位置），否则其他项没法同时上移，再等动画结束后手动 remove；② <b>进入的元素</b>要先设好初始态（缩小、透明）再播放；③ 其余元素照旧做 FLIP 位移。连续快速操作时，上一轮还没走完的离开元素会被直接清掉。<br><br>
+  <b>View Transitions 列：</b>三件事都不用管，回调里直接增删 DOM。只出现在旧快照的元素自动走 <b>::view-transition-old(*):only-child</b>，只出现在新快照的走 <b>::view-transition-new(*):only-child</b>，上面的 CSS 把默认淡入淡出换成了“缩放 + 淡入淡出”。代价依旧是被打断时会跳到上一次的终态。<br><br>
+  “综合变更 + 阻塞”会同时添加一项、删除一项并重排，然后让主线程卡 500ms，可观察哪几列在卡顿期间仍能继续推进（取决于浏览器，通常只动 transform 与 opacity 的声明式动画可以）。
+</div>
+</main>
+
+<script>
+const COLORS = ['#e8590c','#f08c00','#2f9e44','#0ca678','#1971c2','#7048e8','#c2255c','#495057'];
+const EASE = 'cubic-bezier(.2,.8,.2,1)', MAXN = 10;
+let order = [0,1,2,3,4,5], nextId = 6, D = 700;
+const rand = n => Math.floor(Math.random() * n);
+const tr = () => `transform ${D}ms ${EASE}, opacity ${D}ms ${EASE}`;
+
+/* ---------- rAF 驱动器：每个元素一份状态 ---------- */
+const rafActive = new Map(); let rafLoopId = null;
+function rafLoop(){
+  const now = performance.now();
+  for (const [el, s] of rafActive){
+    const p = Math.min(1, (now - s.t0) / D), e = 1 - Math.pow(1 - p, 4);
+    const sc = s.s[0] + (s.s[1] - s.s[0]) * e, op = s.o[0] + (s.o[1] - s.o[0]) * e;
+    el.style.transform = `translate(${s.dx*(1-e)}px,${s.dy*(1-e)}px) scale(${sc})`;
+    el.style.opacity = op;
+    if (p >= 1){
+      rafActive.delete(el);
+      if (s.leave) el.remove(); else { el.style.transform = ''; el.style.opacity = ''; }
+    }
+  }
+  rafLoopId = rafActive.size ? requestAnimationFrame(rafLoop) : null;
+}
+function rafStart(el, s){
+  rafActive.set(el, {dx:0, dy:0, s:[1,1], o:[1,1], t0: performance.now(), ...s});
+  rafLoopId ??= requestAnimationFrame(rafLoop);
+}
+
+/* ---------- 三种实现：reset / move / enter / leave ---------- */
+const impls = {
+  raf: {
+    reset(el){ rafActive.delete(el); el.style.transform = ''; el.style.opacity = ''; },
+    move(el, dx, dy){ rafStart(el, {dx, dy}); },
+    enter(el){ el.style.opacity = 0; el.style.transform = 'scale(.6)'; rafStart(el, {s:[.6,1], o:[0,1]}); },
+    leave(el){ rafStart(el, {s:[1,.6], o:[1,0], leave:true}); }
+  },
+  css: {
+    reset(el){ el.style.transition = 'none'; el.style.transform = ''; el.style.opacity = ''; },
+    move(el, dx, dy){
+      el.style.transform = `translate(${dx}px,${dy}px)`;
+      el.getBoundingClientRect();                 // 强制 reflow，提交起点
+      el.style.transition = tr(); el.style.transform = '';
+    },
+    enter(el){
+      el.style.transition = 'none'; el.style.opacity = 0; el.style.transform = 'scale(.6)';
+      el.getBoundingClientRect();
+      el.style.transition = tr(); el.style.opacity = ''; el.style.transform = '';
+    },
+    leave(el){
+      el.style.transition = tr(); el.getBoundingClientRect();
+      el.style.opacity = 0; el.style.transform = 'scale(.6)';
+      setTimeout(() => el.remove(), D);
+    }
+  },
+  waapi: {
+    reset(el){ el.getAnimations().forEach(a => a.cancel()); },
+    move(el, dx, dy){
+      el.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:'translate(0,0)'}], {duration:D, easing:EASE});
+    },
+    enter(el){
+      el.animate([{opacity:0, transform:'scale(.6)'},{opacity:1, transform:'scale(1)'}], {duration:D, easing:EASE});
+    },
+    leave(el){
+      const a = el.animate([{opacity:1, transform:'scale(1)'},{opacity:0, transform:'scale(.6)'}],
+                           {duration:D, easing:EASE, fill:'forwards'});
+      a.onfinish = () => el.remove();
+    }
+  }
+};
+
+/* ---------- 列表与通用同步（FLIP + 进入 + 离开） ---------- */
+const lists = {};
+function makeLi(id, key){
+  const li = document.createElement('li');
+  li.dataset.id = id; li.textContent = '项目 ' + (id + 1);
+  li.style.background = COLORS[id % COLORS.length];
+  if (key === 'vt') li.style.viewTransitionName = 'vt-item-' + id;
+  return li;
+}
+for (const key of [...Object.keys(impls), 'vt']){
+  const ul = lists[key] = document.getElementById(key);
+  order.forEach(id => ul.appendChild(makeLi(id, key)));
+  ul.addEventListener('click', e => {
+    const li = e.target.closest('li:not(.leaving)');
+    if (li) run(() => ops.remove(+li.dataset.id));
+  });
+}
+
+function sync(key){
+  const ul = lists[key], impl = impls[key];
+  ul.querySelectorAll('li.leaving').forEach(el => { impl.reset(el); el.remove(); }); // 清掉上一轮没走完的离开项
+  const items = [...ul.children];
+  const first = new Map(items.map(el => [el, el.getBoundingClientRect()]));          // F
+  const u = ul.getBoundingClientRect();
+  items.forEach(el => impl.reset(el));
+  const byId = {};
+  items.forEach(el => {
+    const id = +el.dataset.id;
+    if (order.includes(id)){ byId[id] = el; return; }
+    const r = first.get(el);                                                          // 被删除：脱离文档流，留在原地淡出
+    Object.assign(el.style, {position:'absolute', left:(r.left-u.left)+'px', top:(r.top-u.top)+'px', width:r.width+'px', pointerEvents:'none'});
+    el.classList.add('leaving'); impl.leave(el);
+  });
+  const fresh = [];
+  order.forEach(id => {
+    if (!byId[id]){ byId[id] = makeLi(id, key); fresh.push(byId[id]); }
+    ul.appendChild(byId[id]);
+  });
+  for (const el of items){
+    if (el.classList.contains('leaving')) continue;
+    const f = first.get(el), l = el.getBoundingClientRect();                          // L
+    const dx = f.left - l.left, dy = f.top - l.top;
+    if (Math.abs(dx) + Math.abs(dy) > .5) impl.move(el, dx, dy);                      // I + P
+  }
+  fresh.forEach(el => impl.enter(el));                                                // 新增项进入
+}
+
+/* View Transitions：回调里只管增删与排序 */
+function syncVT(){
+  const ul = lists.vt;
+  const mutate = () => {
+    const byId = {};
+    [...ul.children].forEach(el => order.includes(+el.dataset.id) ? (byId[el.dataset.id] = el) : el.remove());
+    order.forEach(id => ul.appendChild(byId[id] || makeLi(id, 'vt')));
+  };
+  document.startViewTransition ? document.startViewTransition(mutate) : mutate();
+}
+if (!document.startViewTransition)
+  document.getElementById('vtnote').textContent = '当前浏览器不支持 View Transitions，仅瞬间变化';
+
+/* ---------- 数据操作 ---------- */
+const ops = {
+  shuffle(){
+    for (let i = order.length - 1; i > 0; i--){ const j = rand(i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+  },
+  add(){ if (order.length < MAXN) order.splice(rand(order.length + 1), 0, nextId++); },
+  remove(id){
+    if (order.length <= 1) return;
+    id ??= order[rand(order.length)];
+    order = order.filter(x => x !== id);
+  }
+};
+function run(...fns){
+  fns.forEach(f => f());
+  Object.keys(impls).forEach(sync);
+  syncVT();
+}
+
+/* ---------- 控件 ---------- */
+document.getElementById('shuffle').onclick = () => run(ops.shuffle);
+document.getElementById('add').onclick = () => run(ops.add);
+document.getElementById('remove').onclick = () => run(() => ops.remove());
+document.getElementById('block').onclick = () => {
+  run(ops.add, () => ops.remove(), ops.shuffle);
+  setTimeout(() => { const t = performance.now(); while (performance.now() - t < 500); }, 80);
+};
+const dur = document.getElementById('dur'), durv = document.getElementById('durv');
+dur.oninput = () => {
+  D = +dur.value; durv.textContent = D + 'ms';
+  document.documentElement.style.setProperty('--vt-dur', D + 'ms');
+};
+
+/* ---------- 主线程心跳 ---------- */
+const dot = document.getElementById('dot'), beat = dot.parentElement;
+(function tick(ts){
+  const w = beat.clientWidth - 12, p = (ts % 2000) / 2000;
+  dot.style.transform = `translateX(${(p < .5 ? p * 2 : 2 - p * 2) * w}px)`;
+  requestAnimationFrame(tick);
+})(0);
+</script>
+</body>
+</html>
